@@ -1,0 +1,991 @@
+{
+  "$schema": "./architecture-document.v2.schema.json",
+  "schemaVersion": "2.0.0",
+  "meta": {
+    "id": "ARC-ATLAS-001",
+    "title": "Atlas Platform Architecture",
+    "subtitle": "Production architecture across **2 domains**, **3 Bitbucket projects**, and **9 runnables** — from customer checkout through warehouse fulfilment.",
+    "subtitleEvidence": { "origin": "authored", "sources": [0] },
+    "scope": "landscape",
+    "outOfScope": [
+      "Card-network settlement internals handled by Stripe",
+      "Physical warehouse conveyor PLC hardware"
+    ],
+    "version": "2.0.0",
+    "status": "Approved",
+    "owner": "Platform Architecture",
+    "updated": "2026-11-21",
+    "classification": "Internal",
+    "labels": {
+      "system": "Domain",
+      "container": "Runnable",
+      "component": "Module",
+      "datastore": "Data Store",
+      "broker": "Event Broker",
+      "library": "Shared Library"
+    },
+    "repositories": [
+      { "name": "api-gateway", "project": "CHECKOUT", "commit": "9a8f12c", "branch": "main", "url": "https://bitbucket.example.com/projects/CHECKOUT/repos/api-gateway" },
+      { "name": "order-service", "project": "CHECKOUT", "commit": "4e19b0a", "branch": "main", "url": "https://bitbucket.example.com/projects/CHECKOUT/repos/order-service" },
+      { "name": "payment-service", "project": "CHECKOUT", "commit": "7c02d4f", "branch": "main", "url": "https://bitbucket.example.com/projects/CHECKOUT/repos/payment-service" },
+      { "name": "billing-worker", "project": "CHECKOUT", "commit": "2b81f9e", "branch": "main", "url": "https://bitbucket.example.com/projects/CHECKOUT/repos/billing-worker" },
+      { "name": "catalog-api", "project": "CATALOG", "commit": "5d74a11", "branch": "main", "url": "https://bitbucket.example.com/projects/CATALOG/repos/catalog-api" },
+      { "name": "search-api", "project": "CATALOG", "commit": "c810e3b", "branch": "main", "url": "https://bitbucket.example.com/projects/CATALOG/repos/search-api" },
+      { "name": "wms-service", "project": "FULFIL", "commit": "1f44c72", "branch": "main", "url": "https://bitbucket.example.com/projects/FULFIL/repos/wms-service" },
+      { "name": "shipping-service", "project": "FULFIL", "commit": "8a31e09", "branch": "main", "url": "https://bitbucket.example.com/projects/FULFIL/repos/shipping-service" },
+      { "name": "atlas-auth-sdk", "project": "PLATFORM", "commit": "e105a44", "branch": "main", "url": "https://bitbucket.example.com/projects/PLATFORM/repos/atlas-auth-sdk" },
+      { "name": "atlas-events-proto", "project": "PLATFORM", "commit": "3c99b18", "branch": "main", "url": "https://bitbucket.example.com/projects/PLATFORM/repos/atlas-events-proto" }
+    ],
+    "revisions": [
+      { "version": "2.0.0", "date": "2026-11-21", "author": "Platform Team", "summary": "Unified model across Commerce and Fulfilment domains with shared library impact and boundary L3 views.", "status": "Approved" },
+      { "version": "1.4.0", "date": "2026-09-10", "author": "Checkout Squad", "summary": "Added transactional outbox for `order.placed` events (ADR-014).", "status": "Accepted" }
+    ]
+  },
+
+  "sources": {
+    "files": [
+      ["order-service", "README.md"],
+      ["api-gateway", "src/main/resources/routes.yml"],
+      ["order-service", "src/main/java/com/atlas/order/api/OrderController.java"],
+      ["order-service", "src/main/java/com/atlas/order/core/CheckoutOrchestrator.java"],
+      ["order-service", "src/main/java/com/atlas/order/core/PricingEngine.java"],
+      ["order-service", "src/main/java/com/atlas/order/payment/PaymentGrpcClient.java"],
+      ["order-service", "src/main/java/com/atlas/order/persistence/OrderRepository.java"],
+      ["order-service", "src/main/java/com/atlas/order/events/OutboxPublisher.java"],
+      ["payment-service", "src/main/java/com/atlas/payment/grpc/PaymentGrpcEndpoint.java"],
+      ["payment-service", "src/main/java/com/atlas/payment/stripe/StripeAdapter.java"],
+      ["payment-service", "src/main/java/com/atlas/payment/core/PaymentOrchestrator.java"],
+      ["billing-worker", "src/main/java/com/atlas/billing/InvoiceJob.java"],
+      ["catalog-api", "src/main/java/com/atlas/catalog/ProductController.java"],
+      ["search-api", "src/main/java/com/atlas/search/SearchController.java"],
+      ["wms-service", "src/main/java/com/atlas/wms/OrderIntakeConsumer.java"],
+      ["shipping-service", "src/main/java/com/atlas/shipping/CarrierClient.java"],
+      ["order-service", "pom.xml"],
+      ["payment-service", "pom.xml"],
+      ["catalog-api", "pom.xml"],
+      ["wms-service", "pom.xml"],
+      ["api-gateway", "deploy/helm/values-prod.yaml"],
+      ["order-service", "deploy/helm/values-prod.yaml"]
+    ],
+    "locations": [
+      [0, "1-18"],
+      [1, "14-62"],
+      [2, "28-74"],
+      [3, "45-132"],
+      [4, "19-88"],
+      [5, "31-67"],
+      [6, "12-54"],
+      [7, "22-79"],
+      [8, "20-66"],
+      [9, "41-108"],
+      [10, "34-119"],
+      [11, "52-97"],
+      [12, "18-63"],
+      [13, "25-71"],
+      [14, "33-84"],
+      [15, "40-92"],
+      [16, "48-66"],
+      [17, "44-59"],
+      [18, "39-52"],
+      [19, "41-58"],
+      [20, "10-42"],
+      [21, "8-49"]
+    ]
+  },
+
+  "model": {
+    "elements": {
+      "customer": {
+        "kind": "person",
+        "name": "Customer",
+        "description": "Shopper browsing the catalogue, placing orders, and tracking parcels.",
+        "evidence": { "origin": "authored", "sources": [0] }
+      },
+      "warehouse-op": {
+        "kind": "person",
+        "name": "Warehouse Operator",
+        "description": "Picks, packs, and dispatches parcels using handheld scanners.",
+        "evidence": { "origin": "authored", "sources": [14] }
+      },
+      "webhook-caller": {
+        "kind": "actor",
+        "name": "External Webhook",
+        "role": "unknown",
+        "description": "Unverified external callback reaching legacy order status endpoint.",
+        "evidence": { "origin": "observed", "sources": [2] }
+      },
+
+      "commerce-domain": {
+        "kind": "system",
+        "name": "Commerce Domain",
+        "tag": "Domain",
+        "technology": "Spring Boot · Kafka · PostgreSQL",
+        "description": "Customer-facing storefront APIs, product discovery, checkout, and payments.",
+        "details": "Spans two Bitbucket projects (`CHECKOUT` and `CATALOG`). Owns the synchronous customer journey up to payment capture, then hands off paid orders asynchronously over Kafka.",
+        "ownership": { "team": "Commerce Group", "criticality": "critical", "lifecycle": "active" },
+        "evidence": { "origin": "observed", "sources": [0, 1] }
+      },
+      "fulfilment-domain": {
+        "kind": "system",
+        "name": "Fulfilment Domain",
+        "tag": "Domain",
+        "technology": "Spring Boot · Kafka · PostgreSQL",
+        "description": "Warehouse wave picking, stock reservations, and carrier dispatch.",
+        "details": "Owned by the `FULFIL` Bitbucket project. Consumes `order.placed` events and publishes parcel tracking updates back to Commerce.",
+        "ownership": { "team": "Logistics Group", "criticality": "high", "lifecycle": "active" },
+        "evidence": { "origin": "observed", "sources": [14, 15] }
+      },
+
+      "auth0": {
+        "kind": "external",
+        "name": "Auth0",
+        "role": "identity",
+        "tag": "Identity Provider",
+        "technology": "OIDC · JWKS",
+        "description": "Issues customer and operator JWTs validated at the API Gateway.",
+        "ownership": { "criticality": "critical" },
+        "evidence": { "origin": "observed", "sources": [1] }
+      },
+      "stripe": {
+        "kind": "external",
+        "name": "Stripe",
+        "tag": "External SaaS",
+        "technology": "HTTPS · REST",
+        "description": "Authorises, captures, and refunds customer card payments.",
+        "ownership": { "criticality": "critical" },
+        "evidence": { "origin": "observed", "sources": [9] }
+      },
+      "carrier-gw": {
+        "kind": "external",
+        "name": "Carrier Gateway",
+        "tag": "External API",
+        "technology": "HTTPS · REST",
+        "description": "Books courier pickups, generates shipping labels, and pushes tracking.",
+        "ownership": { "criticality": "high" },
+        "evidence": { "origin": "observed", "sources": [15] }
+      },
+
+      "web-storefront": {
+        "kind": "container",
+        "parent": "commerce-domain",
+        "name": "Web Storefront",
+        "technicalName": "atlas-web-spa",
+        "tag": "Web App",
+        "technology": "Next.js 15 · TypeScript",
+        "description": "Customer shopping and checkout web application.",
+        "ownership": { "team": "Storefront Squad", "project": "CHECKOUT", "repository": "api-gateway", "criticality": "critical", "lifecycle": "active" },
+        "tags": ["public", "tier-1"],
+        "evidence": { "origin": "observed", "sources": [1] }
+      },
+      "api-gateway": {
+        "kind": "container",
+        "parent": "commerce-domain",
+        "name": "API Gateway",
+        "technicalName": "atlas-edge-gw",
+        "tag": "Gateway",
+        "role": "gateway",
+        "technology": "Spring Cloud Gateway · J21",
+        "description": "Terminates edge traffic, validates JWTs, and enforces rate limits.",
+        "ownership": { "team": "Platform Edge", "project": "CHECKOUT", "repository": "api-gateway", "criticality": "critical", "lifecycle": "active" },
+        "tags": ["tier-1", "edge"],
+        "evidence": { "origin": "observed", "sources": [1, 20] }
+      },
+      "order-service": {
+        "kind": "container",
+        "parent": "commerce-domain",
+        "name": "Order Service",
+        "technicalName": "checkout-order-svc",
+        "tag": "REST API",
+        "technology": "Spring Boot 3.4 · J21",
+        "description": "Orchestrates checkout pricing, payment capture, and order lifecycle.",
+        "details": "System of record for customer orders. Uses a **transactional outbox** (ADR-014) to publish `order.placed` events reliably to Kafka without dual-write races.",
+        "ownership": { "team": "Checkout Squad", "project": "CHECKOUT", "repository": "order-service", "criticality": "critical", "lifecycle": "active" },
+        "tags": ["tier-1", "pci"],
+        "evidence": { "origin": "observed", "sources": [2, 3, 21] }
+      },
+      "payment-service": {
+        "kind": "container",
+        "parent": "commerce-domain",
+        "name": "Payment Service",
+        "technicalName": "checkout-payment-svc",
+        "tag": "gRPC Service",
+        "technology": "Spring Boot 3.4 · J21",
+        "description": "Runs idempotent payment state machine and Stripe anti-corruption layer.",
+        "ownership": { "team": "Payments Squad", "project": "CHECKOUT", "repository": "payment-service", "criticality": "critical", "lifecycle": "active" },
+        "tags": ["tier-1", "pci"],
+        "evidence": { "origin": "observed", "sources": [8, 9, 10] }
+      },
+      "billing-worker": {
+        "kind": "container",
+        "parent": "commerce-domain",
+        "name": "Billing Worker",
+        "technicalName": "checkout-billing-job",
+        "tag": "Worker",
+        "technology": "Spring Boot 2.7 · J17",
+        "description": "Generates PDF invoices and posts settlement status updates.",
+        "details": "Legacy batch worker still running Spring Boot 2.7. Currently updates `invoice_status` directly on `orders-db`, violating single-writer store ownership.",
+        "ownership": { "team": "Finance Tech", "project": "CHECKOUT", "repository": "billing-worker", "criticality": "medium", "lifecycle": "deprecated" },
+        "tags": ["legacy", "batch"],
+        "evidence": { "origin": "observed", "sources": [11] }
+      },
+      "catalog-api": {
+        "kind": "container",
+        "parent": "commerce-domain",
+        "name": "Catalog API",
+        "technicalName": "catalog-product-api",
+        "tag": "REST API",
+        "technology": "Spring Boot 3.4 · J21",
+        "description": "Manages product SKUs, pricing rules, and category metadata.",
+        "ownership": { "team": "Discovery Squad", "project": "CATALOG", "repository": "catalog-api", "criticality": "high", "lifecycle": "active" },
+        "tags": ["tier-1"],
+        "evidence": { "origin": "observed", "sources": [12] }
+      },
+      "search-api": {
+        "kind": "container",
+        "parent": "commerce-domain",
+        "name": "Search API",
+        "technicalName": "catalog-search-api",
+        "tag": "REST API",
+        "technology": "Spring Boot 3.4 · J21",
+        "description": "Full-text product search, suggestions and facets.",
+        "ownership": { "team": "Discovery Squad", "project": "CATALOG", "repository": "search-api", "criticality": "high", "lifecycle": "active" },
+        "tags": ["read-model"],
+        "evidence": { "origin": "observed", "sources": [13] }
+      },
+      "wms-service": {
+        "kind": "container",
+        "parent": "fulfilment-domain",
+        "name": "Warehouse Service",
+        "technicalName": "fulfil-wms-svc",
+        "tag": "Service",
+        "technology": "Spring Boot 3.4 · J21",
+        "description": "Plans picking waves, reserves bin stock, and confirms packed parcels.",
+        "ownership": { "team": "Warehouse Squad", "project": "FULFIL", "repository": "wms-service", "criticality": "high", "lifecycle": "active" },
+        "evidence": { "origin": "observed", "sources": [14] }
+      },
+      "shipping-service": {
+        "kind": "container",
+        "parent": "fulfilment-domain",
+        "name": "Shipping Service",
+        "technicalName": "fulfil-shipping-svc",
+        "tag": "Service",
+        "technology": "Spring Boot 3.4 · J21",
+        "description": "Rate-shops couriers, fetches labels, and tracks parcel handoffs.",
+        "ownership": { "team": "Carrier Squad", "project": "FULFIL", "repository": "shipping-service", "criticality": "high", "lifecycle": "active" },
+        "evidence": { "origin": "observed", "sources": [15] }
+      },
+
+      "orders-db": {
+        "kind": "datastore",
+        "parent": "commerce-domain",
+        "name": "Orders DB",
+        "tag": "PostgreSQL",
+        "technology": "PostgreSQL 16 · Multi-AZ",
+        "description": "Stores orders, line items, and transactional outbox rows.",
+        "ownership": { "team": "Checkout Squad", "project": "CHECKOUT", "criticality": "critical" },
+        "evidence": { "origin": "observed", "sources": [6, 11] }
+      },
+      "catalog-db": {
+        "kind": "datastore",
+        "parent": "commerce-domain",
+        "name": "Catalog DB",
+        "tag": "PostgreSQL",
+        "technology": "PostgreSQL 16",
+        "description": "Authoritative store for products, variants, and list prices.",
+        "ownership": { "team": "Discovery Squad", "project": "CATALOG", "criticality": "high" },
+        "evidence": { "origin": "observed", "sources": [12] }
+      },
+      "search-index": {
+        "kind": "datastore",
+        "parent": "commerce-domain",
+        "name": "Search Index",
+        "tag": "OpenSearch",
+        "technology": "OpenSearch 2.17",
+        "description": "Denormalized product read model rebuilt from catalog events.",
+        "ownership": { "team": "Discovery Squad", "project": "CATALOG", "criticality": "medium" },
+        "evidence": { "origin": "observed", "sources": [13] }
+      },
+      "wms-db": {
+        "kind": "datastore",
+        "parent": "fulfilment-domain",
+        "name": "Warehouse DB",
+        "tag": "PostgreSQL",
+        "technology": "PostgreSQL 16",
+        "description": "Persists picking waves, bin allocations, and shipment records.",
+        "ownership": { "team": "Warehouse Squad", "project": "FULFIL", "criticality": "high" },
+        "evidence": { "origin": "observed", "sources": [14] }
+      },
+
+      "order-events": {
+        "kind": "broker",
+        "parent": "commerce-domain",
+        "name": "Order Events",
+        "tag": "Kafka Topic",
+        "technology": "Apache Kafka · order.*",
+        "description": "Publishes `order.placed` and `order.cancelled` domain events.",
+        "ownership": { "team": "Checkout Squad", "project": "CHECKOUT", "criticality": "critical" },
+        "evidence": { "origin": "observed", "sources": [7, 14] }
+      },
+      "catalog-events": {
+        "kind": "broker",
+        "parent": "commerce-domain",
+        "name": "Catalog Events",
+        "tag": "Kafka Topic",
+        "technology": "Apache Kafka · catalog.*",
+        "description": "Streams product and price changes to read models.",
+        "ownership": { "team": "Discovery Squad", "project": "CATALOG", "criticality": "medium" },
+        "evidence": { "origin": "observed", "sources": [12, 13] }
+      },
+      "parcel-events": {
+        "kind": "broker",
+        "parent": "fulfilment-domain",
+        "name": "Parcel Events",
+        "tag": "Kafka Topic",
+        "technology": "Apache Kafka · parcel.*",
+        "description": "Carries `parcel.packed` and `parcel.dispatched` fulfilment updates.",
+        "ownership": { "team": "Warehouse Squad", "project": "FULFIL", "criticality": "high" },
+        "evidence": { "origin": "observed", "sources": [14, 15] }
+      },
+
+      "atlas-auth-sdk": {
+        "kind": "library",
+        "parent": "commerce-domain",
+        "name": "Atlas Auth SDK",
+        "technicalName": "com.atlas:atlas-auth-sdk",
+        "tag": "Shared Library",
+        "technology": "Java 21 · Maven",
+        "description": "JWT claim parsing, tenant context propagation, and mTLS helpers.",
+        "ownership": { "team": "Platform Security", "project": "PLATFORM", "repository": "atlas-auth-sdk", "criticality": "critical", "lifecycle": "active" },
+        "evidence": { "origin": "observed", "sources": [16, 17, 18] }
+      },
+      "atlas-events-proto": {
+        "kind": "library",
+        "parent": "commerce-domain",
+        "name": "Atlas Events Schema",
+        "technicalName": "com.atlas:atlas-events-proto",
+        "tag": "Shared Contracts",
+        "technology": "Protobuf 3 · Maven",
+        "description": "Shared event envelope and payload contracts across Commerce and Fulfilment.",
+        "ownership": { "team": "Platform Architecture", "project": "PLATFORM", "repository": "atlas-events-proto", "criticality": "high", "lifecycle": "active" },
+        "evidence": { "origin": "observed", "sources": [16, 19] }
+      },
+
+      "ord-rest-api": {
+        "kind": "component",
+        "parent": "order-service",
+        "role": "inbound",
+        "name": "Order REST API",
+        "tag": "Inbound · REST",
+        "technology": "Spring MVC",
+        "description": "Exposes `/v1/orders` endpoints and legacy status webhook.",
+        "evidence": { "origin": "observed", "sources": [2] }
+      },
+      "ord-parcel-listener": {
+        "kind": "component",
+        "parent": "order-service",
+        "role": "inbound",
+        "name": "Parcel Status Listener",
+        "tag": "Inbound · Kafka",
+        "technology": "Spring Kafka",
+        "description": "Consumes `parcel.dispatched` events to mark orders shipped.",
+        "evidence": { "origin": "inferred", "sources": [7] }
+      },
+      "ord-orchestrator": {
+        "kind": "component",
+        "parent": "order-service",
+        "role": "core",
+        "name": "Checkout Orchestrator",
+        "tag": "Core",
+        "technology": "Spring @Service",
+        "description": "Coordinates validation, pricing, payment auth, and outbox write.",
+        "evidence": { "origin": "observed", "sources": [3] }
+      },
+      "ord-pricing": {
+        "kind": "component",
+        "parent": "order-service",
+        "role": "core",
+        "name": "Pricing Engine",
+        "tag": "Core",
+        "technology": "Domain Module",
+        "description": "Calculates tax, promotions, and shipping totals.",
+        "evidence": { "origin": "observed", "sources": [4] }
+      },
+      "ord-payment-client": {
+        "kind": "component",
+        "parent": "order-service",
+        "role": "outbound",
+        "name": "Payment gRPC Client",
+        "tag": "Outbound · gRPC",
+        "technology": "gRPC · Resilience4j",
+        "description": "Calls Payment Service with circuit breaker and idempotency key.",
+        "evidence": { "origin": "observed", "sources": [5] }
+      },
+      "ord-repo": {
+        "kind": "component",
+        "parent": "order-service",
+        "role": "outbound",
+        "name": "Order Repository",
+        "tag": "Outbound · SQL",
+        "technology": "Spring Data JPA",
+        "description": "Writes orders and outbox records atomically in one transaction.",
+        "evidence": { "origin": "observed", "sources": [6] }
+      },
+      "ord-outbox": {
+        "kind": "component",
+        "parent": "order-service",
+        "role": "outbound",
+        "name": "Outbox Publisher",
+        "tag": "Outbound · Kafka",
+        "technology": "Spring Kafka · Poller",
+        "description": "Relays committed outbox rows onto `order.placed`.",
+        "evidence": { "origin": "observed", "sources": [7] }
+      },
+
+      "pay-grpc-ep": {
+        "kind": "component",
+        "parent": "payment-service",
+        "role": "inbound",
+        "name": "Payment gRPC Endpoint",
+        "tag": "Inbound · gRPC",
+        "technology": "grpc-spring",
+        "description": "Receives Authorise and Capture RPCs from Order Service.",
+        "evidence": { "origin": "observed", "sources": [8] }
+      },
+      "pay-orchestrator": {
+        "kind": "component",
+        "parent": "payment-service",
+        "role": "core",
+        "name": "Payment Orchestrator",
+        "tag": "Core",
+        "technology": "State Machine",
+        "description": "Enforces idempotency keys and transitions payment states.",
+        "evidence": { "origin": "observed", "sources": [10] }
+      },
+      "pay-stripe-adapter": {
+        "kind": "component",
+        "parent": "payment-service",
+        "role": "outbound",
+        "name": "Stripe Adapter",
+        "tag": "Outbound · REST",
+        "technology": "stripe-java",
+        "description": "Translates internal intents into Stripe PaymentIntents API calls.",
+        "evidence": { "origin": "observed", "sources": [9] }
+      }
+    },
+
+    "relationships": [
+      { "id": "rel-cust-commerce", "from": "customer", "to": "commerce-domain", "label": "Browses & places orders", "technology": "HTTPS", "interaction": "sync", "derivedFrom": ["rel-cust-web"], "evidence": { "origin": "observed", "sources": [1] } },
+      { "id": "rel-wh-fulfil", "from": "warehouse-op", "to": "fulfilment-domain", "label": "Picks & dispatches parcels", "technology": "HTTPS", "interaction": "sync", "derivedFrom": ["rel-wh-wms"], "evidence": { "origin": "observed", "sources": [14] } },
+      { "id": "rel-commerce-auth0", "from": "commerce-domain", "to": "auth0", "label": "Validates user sessions", "technology": "OIDC · JWKS", "interaction": "sync", "derivedFrom": ["rel-gw-auth0"], "evidence": { "origin": "observed", "sources": [1] } },
+      { "id": "rel-commerce-stripe", "from": "commerce-domain", "to": "stripe", "label": "Charges customer cards", "technology": "HTTPS · REST", "interaction": "sync", "derivedFrom": ["rel-pay-stripe"], "evidence": { "origin": "observed", "sources": [9] } },
+      { "id": "rel-commerce-fulfil", "from": "commerce-domain", "to": "fulfilment-domain", "label": "Hands over paid orders", "technology": "Kafka · order.placed", "interaction": "async", "derivedFrom": ["rel-ord-events", "rel-events-wms"], "evidence": { "origin": "observed", "sources": [7, 14] } },
+      { "id": "rel-fulfil-commerce", "from": "fulfilment-domain", "to": "commerce-domain", "label": "Streams parcel tracking updates", "technology": "Kafka · parcel.*", "interaction": "async", "derivedFrom": ["rel-ship-parcel-ev", "rel-parcel-ord"], "evidence": { "origin": "inferred", "sources": [7, 15] } },
+      { "id": "rel-fulfil-carrier", "from": "fulfilment-domain", "to": "carrier-gw", "label": "Books couriers & labels", "technology": "HTTPS · REST", "interaction": "sync", "derivedFrom": ["rel-ship-carrier"], "evidence": { "origin": "observed", "sources": [15] } },
+
+      { "id": "rel-cust-web", "from": "customer", "to": "web-storefront", "label": "Shops in browser", "technology": "HTTPS", "interaction": "sync", "evidence": { "origin": "observed", "sources": [1] } },
+      { "id": "rel-web-gw", "from": "web-storefront", "to": "api-gateway", "label": "Calls platform APIs", "technology": "HTTPS · JSON", "interaction": "sync", "auth": "OAuth2 JWT", "evidence": { "origin": "observed", "sources": [1] } },
+      { "id": "rel-gw-auth0", "from": "api-gateway", "to": "auth0", "label": "Verifies JWT signatures", "technology": "OIDC · JWKS", "interaction": "sync", "evidence": { "origin": "observed", "sources": [1] } },
+      { "id": "rel-gw-ord", "from": "api-gateway", "to": "order-service", "label": "Routes checkout requests", "technology": "HTTP · mTLS", "interaction": "sync", "auth": "JWT + mTLS", "evidence": { "origin": "observed", "sources": [1, 2] } },
+      { "id": "rel-gw-cat", "from": "api-gateway", "to": "catalog-api", "label": "Routes product reads", "technology": "HTTP · mTLS", "interaction": "sync", "auth": "mTLS", "evidence": { "origin": "observed", "sources": [1, 12] } },
+      { "id": "rel-gw-search", "from": "api-gateway", "to": "search-api", "label": "Routes search queries", "technology": "HTTP · mTLS", "interaction": "sync", "auth": "mTLS", "evidence": { "origin": "observed", "sources": [1, 13] } },
+      { "id": "rel-hook-ord", "from": "webhook-caller", "to": "order-service", "label": "Posts legacy status callback", "technology": "HTTPS", "interaction": "async", "auth": "None", "evidence": { "origin": "observed", "sources": [2] } },
+
+      { "id": "rel-ord-pay", "from": "order-service", "to": "payment-service", "label": "Authorises payment", "technology": "gRPC · mTLS", "interaction": "sync", "auth": "mTLS", "evidence": { "origin": "observed", "sources": [5, 8] } },
+      { "id": "rel-ord-cat", "from": "order-service", "to": "catalog-api", "label": "Fetches live SKU prices", "technology": "HTTPS · REST", "interaction": "sync", "auth": "mTLS", "evidence": { "origin": "observed", "sources": [4, 12] } },
+      { "id": "rel-ord-db", "from": "order-service", "to": "orders-db", "label": "Reads & writes orders", "technology": "JDBC", "interaction": "data", "access": "read-write", "evidence": { "origin": "observed", "sources": [6] } },
+      { "id": "rel-ord-events", "from": "order-service", "to": "order-events", "label": "Publishes order.placed", "technology": "Kafka", "interaction": "async", "access": "publish", "channel": "order.placed", "evidence": { "origin": "observed", "sources": [7] } },
+      { "id": "rel-pay-stripe", "from": "payment-service", "to": "stripe", "label": "Authorises & captures cards", "technology": "HTTPS · REST", "interaction": "sync", "auth": "API Key", "evidence": { "origin": "observed", "sources": [9] } },
+      { "id": "rel-bill-db", "from": "billing-worker", "to": "orders-db", "label": "Updates invoice status", "technology": "JDBC", "interaction": "data", "access": "write", "evidence": { "origin": "observed", "sources": [11] } },
+      { "id": "rel-events-bill", "from": "order-events", "to": "billing-worker", "label": "Triggers invoice generation", "technology": "Kafka", "interaction": "async", "access": "subscribe", "channel": "order.placed", "evidence": { "origin": "observed", "sources": [11] } },
+
+      { "id": "rel-cat-db", "from": "catalog-api", "to": "catalog-db", "label": "Reads & writes products", "technology": "JDBC", "interaction": "data", "access": "read-write", "evidence": { "origin": "observed", "sources": [12] } },
+      { "id": "rel-cat-ev", "from": "catalog-api", "to": "catalog-events", "label": "Publishes SKU updates", "technology": "Kafka", "interaction": "async", "access": "publish", "channel": "catalog.updated", "evidence": { "origin": "observed", "sources": [12] } },
+      { "id": "rel-ev-search", "from": "catalog-events", "to": "search-api", "label": "Refreshes search documents", "technology": "Kafka", "interaction": "async", "access": "subscribe", "channel": "catalog.updated", "evidence": { "origin": "observed", "sources": [13] } },
+      { "id": "rel-search-idx", "from": "search-api", "to": "search-index", "label": "Queries & indexes SKUs", "technology": "HTTPS", "interaction": "data", "access": "read-write", "evidence": { "origin": "observed", "sources": [13] } },
+
+      { "id": "rel-wh-wms", "from": "warehouse-op", "to": "wms-service", "label": "Scans picks & packs", "technology": "HTTPS", "interaction": "sync", "evidence": { "origin": "observed", "sources": [14] } },
+      { "id": "rel-events-wms", "from": "order-events", "to": "wms-service", "label": "Consumes paid orders", "technology": "Kafka", "interaction": "async", "access": "subscribe", "channel": "order.placed", "evidence": { "origin": "observed", "sources": [14] } },
+      { "id": "rel-wms-db", "from": "wms-service", "to": "wms-db", "label": "Persists waves & tasks", "technology": "JDBC", "interaction": "data", "access": "read-write", "evidence": { "origin": "observed", "sources": [14] } },
+      { "id": "rel-wms-parcel", "from": "wms-service", "to": "parcel-events", "label": "Publishes parcel.packed", "technology": "Kafka", "interaction": "async", "access": "publish", "channel": "parcel.packed", "evidence": { "origin": "observed", "sources": [14] } },
+      { "id": "rel-parcel-ship", "from": "parcel-events", "to": "shipping-service", "label": "Consumes packed parcels", "technology": "Kafka", "interaction": "async", "access": "subscribe", "channel": "parcel.packed", "evidence": { "origin": "observed", "sources": [15] } },
+      { "id": "rel-ship-db", "from": "shipping-service", "to": "wms-db", "label": "Reads shipment metadata", "technology": "JDBC", "interaction": "data", "access": "read", "evidence": { "origin": "observed", "sources": [15] } },
+      { "id": "rel-ship-carrier", "from": "shipping-service", "to": "carrier-gw", "label": "Books pickups & labels", "technology": "HTTPS · REST", "interaction": "sync", "auth": "OAuth2", "evidence": { "origin": "observed", "sources": [15] } },
+      { "id": "rel-ship-parcel-ev", "from": "shipping-service", "to": "parcel-events", "label": "Publishes parcel.dispatched", "technology": "Kafka", "interaction": "async", "access": "publish", "channel": "parcel.dispatched", "evidence": { "origin": "observed", "sources": [15] } },
+      { "id": "rel-parcel-ord", "from": "parcel-events", "to": "order-service", "label": "Updates order status", "technology": "Kafka", "interaction": "async", "access": "subscribe", "channel": "parcel.dispatched", "evidence": { "origin": "inferred", "sources": [7] } },
+
+      { "id": "rel-lib-gw-auth", "from": "api-gateway", "to": "atlas-auth-sdk", "label": "Uses JWT validation helpers", "technology": "Maven", "interaction": "build", "access": "uses", "version": "2.4.1", "evidence": { "origin": "observed", "sources": [16] } },
+      { "id": "rel-lib-ord-auth", "from": "order-service", "to": "atlas-auth-sdk", "label": "Reads tenant & caller claims", "technology": "Maven", "interaction": "build", "access": "uses", "version": "2.4.1", "evidence": { "origin": "observed", "sources": [16] } },
+      { "id": "rel-lib-pay-auth", "from": "payment-service", "to": "atlas-auth-sdk", "label": "Verifies service mTLS claims", "technology": "Maven", "interaction": "build", "access": "uses", "version": "2.4.1", "evidence": { "origin": "observed", "sources": [17] } },
+      { "id": "rel-lib-cat-auth", "from": "catalog-api", "to": "atlas-auth-sdk", "label": "Propagates caller context", "technology": "Maven", "interaction": "build", "access": "uses", "version": "2.3.0", "evidence": { "origin": "observed", "sources": [18] } },
+      { "id": "rel-lib-ord-ev", "from": "order-service", "to": "atlas-events-proto", "label": "Serializes order.* events", "technology": "Maven", "interaction": "build", "access": "uses", "version": "3.1.0", "evidence": { "origin": "observed", "sources": [16] } },
+      { "id": "rel-lib-wms-ev", "from": "wms-service", "to": "atlas-events-proto", "label": "Deserializes order.* events", "technology": "Maven", "interaction": "build", "access": "uses", "version": "3.1.0", "evidence": { "origin": "observed", "sources": [19] } },
+      { "id": "rel-lib-ship-ev", "from": "shipping-service", "to": "atlas-events-proto", "label": "Publishes parcel.* contracts", "technology": "Maven", "interaction": "build", "access": "uses", "version": "3.0.2", "evidence": { "origin": "observed", "sources": [19] } },
+
+      { "id": "rel-l3-gw-api", "from": "api-gateway", "to": "ord-rest-api", "label": "Forwards /v1/orders", "technology": "HTTP · mTLS", "interaction": "sync", "evidence": { "origin": "observed", "sources": [2] } },
+      { "id": "rel-l3-hook-api", "from": "webhook-caller", "to": "ord-rest-api", "label": "Calls legacy callback", "technology": "HTTPS", "interaction": "async", "evidence": { "origin": "observed", "sources": [2] } },
+      { "id": "rel-l3-pev-list", "from": "parcel-events", "to": "ord-parcel-listener", "label": "Delivers parcel.dispatched", "technology": "Kafka", "interaction": "async", "evidence": { "origin": "inferred", "sources": [7] } },
+      { "id": "rel-l3-api-orch", "from": "ord-rest-api", "to": "ord-orchestrator", "label": "Starts checkout", "technology": "Java call", "interaction": "sync", "evidence": { "origin": "observed", "sources": [2, 3] } },
+      { "id": "rel-l3-list-orch", "from": "ord-parcel-listener", "to": "ord-orchestrator", "label": "Marks order shipped", "technology": "Java call", "interaction": "sync", "evidence": { "origin": "inferred", "sources": [3] } },
+      { "id": "rel-l3-orch-price", "from": "ord-orchestrator", "to": "ord-pricing", "label": "Computes totals", "technology": "Java call", "interaction": "sync", "evidence": { "origin": "observed", "sources": [3, 4] } },
+      { "id": "rel-l3-price-cat", "from": "ord-pricing", "to": "catalog-api", "label": "Looks up SKU prices", "technology": "HTTPS · REST", "interaction": "sync", "evidence": { "origin": "observed", "sources": [4] } },
+      { "id": "rel-l3-orch-payc", "from": "ord-orchestrator", "to": "ord-payment-client", "label": "Requests payment auth", "technology": "Java call", "interaction": "sync", "evidence": { "origin": "observed", "sources": [3, 5] } },
+      { "id": "rel-l3-payc-pay", "from": "ord-payment-client", "to": "payment-service", "label": "Authorises payment", "technology": "gRPC · mTLS", "interaction": "sync", "evidence": { "origin": "observed", "sources": [5] } },
+      { "id": "rel-l3-orch-repo", "from": "ord-orchestrator", "to": "ord-repo", "label": "Saves order & outbox", "technology": "JPA", "interaction": "sync", "evidence": { "origin": "observed", "sources": [3, 6] } },
+      { "id": "rel-l3-repo-db", "from": "ord-repo", "to": "orders-db", "label": "Persists transaction", "technology": "JDBC", "interaction": "data", "access": "read-write", "evidence": { "origin": "observed", "sources": [6] } },
+      { "id": "rel-l3-outbox-db", "from": "ord-outbox", "to": "orders-db", "label": "Polls pending outbox", "technology": "JDBC", "interaction": "data", "access": "read-write", "evidence": { "origin": "observed", "sources": [7] } },
+      { "id": "rel-l3-outbox-ev", "from": "ord-outbox", "to": "order-events", "label": "Publishes order.placed", "technology": "Kafka", "interaction": "async", "access": "publish", "evidence": { "origin": "observed", "sources": [7] } },
+
+      { "id": "rel-p3-ord-ep", "from": "order-service", "to": "pay-grpc-ep", "label": "Calls Authorise RPC", "technology": "gRPC · mTLS", "interaction": "sync", "evidence": { "origin": "observed", "sources": [8] } },
+      { "id": "rel-p3-ep-orch", "from": "pay-grpc-ep", "to": "pay-orchestrator", "label": "Runs payment workflow", "technology": "Java call", "interaction": "sync", "evidence": { "origin": "observed", "sources": [8, 10] } },
+      { "id": "rel-p3-orch-adp", "from": "pay-orchestrator", "to": "pay-stripe-adapter", "label": "Submits charge intent", "technology": "Java call", "interaction": "sync", "evidence": { "origin": "observed", "sources": [9, 10] } },
+      { "id": "rel-p3-adp-stripe", "from": "pay-stripe-adapter", "to": "stripe", "label": "Calls PaymentIntents", "technology": "HTTPS · REST", "interaction": "sync", "evidence": { "origin": "observed", "sources": [9] } }
+    ],
+
+    "interfaces": [
+      {
+        "id": "if-orders-rest",
+        "owner": "order-service",
+        "kind": "rest",
+        "name": "Orders REST API v1",
+        "protocol": "HTTPS · OpenAPI 3.1",
+        "auth": "OAuth2 JWT (Gateway)",
+        "visibility": "public",
+        "summary": "Primary customer checkout and order history surface.",
+        "consumers": ["api-gateway", "webhook-caller"],
+        "operations": [
+          { "name": "POST /v1/orders", "direction": "inbound", "summary": "Create order, authorise payment, and emit `order.placed`.", "evidence": { "origin": "observed", "sources": [2] } },
+          { "name": "GET /v1/orders/{id}", "direction": "inbound", "summary": "Fetch order state and parcel tracking numbers.", "evidence": { "origin": "observed", "sources": [2] } },
+          { "name": "POST /legacy/status-hook", "direction": "inbound", "summary": "Unauthenticated legacy status callback flagged in findings.", "evidence": { "origin": "observed", "sources": [2] } }
+        ],
+        "evidence": { "origin": "observed", "sources": [2] }
+      },
+      {
+        "id": "if-payment-grpc",
+        "owner": "payment-service",
+        "kind": "grpc",
+        "name": "PaymentService gRPC",
+        "protocol": "gRPC · Protobuf 3",
+        "auth": "Istio mTLS",
+        "visibility": "internal",
+        "summary": "Synchronous payment authorisation and capture contract.",
+        "consumers": ["order-service"],
+        "operations": [
+          { "name": "AuthorisePayment", "direction": "inbound", "summary": "Idempotent card authorisation via Stripe.", "evidence": { "origin": "observed", "sources": [8] } },
+          { "name": "RefundPayment", "direction": "inbound", "summary": "Triggers partial or full card refund.", "evidence": { "origin": "observed", "sources": [8] } }
+        ],
+        "evidence": { "origin": "observed", "sources": [8] }
+      },
+      {
+        "id": "if-order-events",
+        "owner": "order-events",
+        "kind": "event",
+        "name": "order.placed",
+        "protocol": "Kafka · Protobuf (atlas-events-proto)",
+        "visibility": "internal",
+        "summary": "Emitted via transactional outbox whenever a customer order is paid.",
+        "producers": ["order-service"],
+        "consumers": ["wms-service", "billing-worker"],
+        "operations": [
+          { "name": "OrderPlacedV2", "direction": "outbound", "summary": "Contains orderId, line items, shipping address, and paid total.", "evidence": { "origin": "observed", "sources": [7] } }
+        ],
+        "evidence": { "origin": "observed", "sources": [7, 14] }
+      },
+      {
+        "id": "if-parcel-events",
+        "owner": "parcel-events",
+        "kind": "event",
+        "name": "parcel.*",
+        "protocol": "Kafka · Protobuf (atlas-events-proto)",
+        "visibility": "internal",
+        "summary": "Warehouse packing and carrier dispatch lifecycle events.",
+        "producers": ["wms-service", "shipping-service"],
+        "consumers": ["shipping-service", "order-service"],
+        "operations": [
+          { "name": "ParcelPackedV1", "direction": "outbound", "summary": "Triggers carrier booking in Shipping Service.", "evidence": { "origin": "observed", "sources": [14] } },
+          { "name": "ParcelDispatchedV1", "direction": "outbound", "summary": "Carries carrier tracking code back to Commerce.", "evidence": { "origin": "observed", "sources": [15] } }
+        ],
+        "evidence": { "origin": "observed", "sources": [14, 15] }
+      }
+    ],
+
+    "deployments": [
+      {
+        "id": "prod-eu-west",
+        "name": "Production — AWS eu-west-1",
+        "environment": "production",
+        "summary": "Active production topology across public edge CDN, private EKS compute clusters, and managed multi-AZ persistence.",
+        "nodes": [
+          {
+            "id": "edge-zone",
+            "name": "Public Edge / DMZ",
+            "kind": "edge",
+            "technology": "CloudFront · WAF · ALB",
+            "trustZone": "public",
+            "instances": [
+              { "element": "web-storefront", "replicas": "Edge CDN + 4 SSR pods", "evidence": { "origin": "observed", "sources": [20] } },
+              { "element": "api-gateway", "replicas": "4-16 pods (HPA)", "evidence": { "origin": "observed", "sources": [20] } }
+            ]
+          },
+          {
+            "id": "eks-private",
+            "name": "Private VPC — EKS 1.31",
+            "kind": "cluster",
+            "technology": "AWS EKS · Istio mTLS",
+            "trustZone": "private",
+            "children": [
+              {
+                "id": "ns-checkout",
+                "name": "Namespace: checkout",
+                "kind": "compute",
+                "technology": "Kubernetes Namespace",
+                "trustZone": "private",
+                "instances": [
+                  { "element": "order-service", "replicas": "3-12 pods", "evidence": { "origin": "observed", "sources": [21] } },
+                  { "element": "payment-service", "replicas": "3-8 pods", "notes": "PCI-scoped node pool", "evidence": { "origin": "observed", "sources": [21] } },
+                  { "element": "billing-worker", "replicas": "1 pod (singleton)" }
+                ]
+              },
+              {
+                "id": "ns-catalog",
+                "name": "Namespace: catalog",
+                "kind": "compute",
+                "technology": "Kubernetes Namespace",
+                "trustZone": "private",
+                "instances": [
+                  { "element": "catalog-api", "replicas": "2-6 pods" },
+                  { "element": "search-api", "replicas": "3-10 pods" }
+                ]
+              },
+              {
+                "id": "ns-fulfil",
+                "name": "Namespace: fulfilment",
+                "kind": "compute",
+                "technology": "Kubernetes Namespace",
+                "trustZone": "private",
+                "instances": [
+                  { "element": "wms-service", "replicas": "2-4 pods" },
+                  { "element": "shipping-service", "replicas": "2-4 pods" }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "managed-data",
+            "name": "Managed Data & Messaging Tier",
+            "kind": "managed-service",
+            "technology": "AWS RDS · MSK · OpenSearch",
+            "trustZone": "restricted",
+            "instances": [
+              { "element": "orders-db", "replicas": "Multi-AZ Primary + 1 Read Replica" },
+              { "element": "catalog-db", "replicas": "Multi-AZ Primary" },
+              { "element": "wms-db", "replicas": "Multi-AZ Primary" },
+              { "element": "search-index", "replicas": "3 Data Nodes" },
+              { "element": "order-events", "replicas": "MSK 3-broker cluster · RF=3" },
+              { "element": "parcel-events", "replicas": "MSK 3-broker cluster · RF=3" }
+            ]
+          }
+        ],
+        "evidence": { "origin": "observed", "sources": [20, 21] }
+      }
+    ],
+
+    "flows": [
+      {
+        "id": "flow-place-order",
+        "title": "Place Order & Payment Capture",
+        "summary": "Synchronous checkout up to payment authorisation, followed by reliable outbox publication into Fulfilment.",
+        "trigger": "POST /v1/orders (Customer via Web Storefront)",
+        "consistency": "eventual",
+        "participants": ["customer", "api-gateway", "order-service", "payment-service", "stripe", "orders-db", "order-events"],
+        "steps": [
+          { "note": "Starts when Customer submits checkout (POST /v1/orders).", "role": "start", "over": ["customer"], "evidence": { "origin": "observed", "sources": [2] } },
+          { "from": "customer", "to": "api-gateway", "message": "Submit checkout", "code": "POST /v1/orders", "type": "sync", "evidence": { "origin": "observed", "sources": [1] } },
+          { "from": "api-gateway", "to": "order-service", "message": "Forward authenticated request", "code": "JWT + mTLS", "type": "sync", "evidence": { "origin": "observed", "sources": [1, 2] } },
+          { "from": "order-service", "to": "payment-service", "message": "Authorise card charge", "code": "AuthorisePayment", "type": "sync", "info": "Passes deterministic `orderId` idempotency key so retries never double-charge.", "evidence": { "origin": "observed", "sources": [5, 8] } },
+          { "from": "payment-service", "to": "stripe", "message": "Create PaymentIntent", "code": "POST /v1/payment_intents", "type": "sync", "evidence": { "origin": "observed", "sources": [9] } },
+          { "frame": "alt", "label": "payment authorised" },
+          { "from": "stripe", "to": "payment-service", "message": "Authorised", "code": "200 OK", "type": "return", "evidence": { "origin": "observed", "sources": [9] } },
+          { "from": "payment-service", "to": "order-service", "message": "Payment approved", "code": "OK", "type": "return", "evidence": { "origin": "observed", "sources": [8] } },
+          { "from": "order-service", "to": "orders-db", "message": "Commit order + outbox row", "code": "TX COMMIT", "type": "sync", "info": "Single ACID transaction ensures the event cannot be lost if Kafka is briefly unavailable.", "evidence": { "origin": "observed", "sources": [6] } },
+          { "from": "order-service", "to": "api-gateway", "message": "Order confirmed", "code": "201 Created", "type": "return", "evidence": { "origin": "observed", "sources": [2] } },
+          { "from": "api-gateway", "to": "customer", "message": "Confirmation screen", "code": "201 Created", "type": "return" },
+          { "from": "order-service", "to": "order-events", "message": "Publish outbox event", "code": "order.placed", "type": "async", "info": "Polled asynchronously by Outbox Publisher and consumed by Warehouse Service and Billing Worker.", "evidence": { "origin": "observed", "sources": [7] } },
+          { "else": "card declined" },
+          { "from": "stripe", "to": "payment-service", "message": "Declined", "code": "402 Decline", "type": "return" },
+          { "from": "payment-service", "to": "order-service", "message": "Payment failed", "code": "FAILED_PRECONDITION", "type": "return" },
+          { "from": "order-service", "to": "api-gateway", "message": "Return decline error", "code": "422 Unprocessable", "type": "return" },
+          { "from": "api-gateway", "to": "customer", "message": "Show retry prompt", "code": "422", "type": "return" },
+          { "end": true }
+        ],
+        "evidence": { "origin": "observed", "sources": [2, 3, 5, 6, 7, 8, 9] }
+      },
+      {
+        "id": "flow-parcel-dispatch",
+        "title": "Warehouse Pack & Carrier Dispatch",
+        "summary": "Asynchronous handoff from paid order intake through carrier label booking and tracking callback.",
+        "trigger": "Kafka: order.placed",
+        "consistency": "eventual",
+        "participants": ["order-events", "wms-service", "parcel-events", "shipping-service", "carrier-gw"],
+        "steps": [
+          { "note": "Starts when order.placed arrives on Kafka (OrderIntakeConsumer).", "role": "start", "over": ["order-events"], "evidence": { "origin": "observed", "sources": [14] } },
+          { "from": "order-events", "to": "wms-service", "message": "Consume paid order", "code": "order.placed", "type": "async", "evidence": { "origin": "observed", "sources": [14] } },
+          { "from": "wms-service", "to": "wms-service", "message": "Assign wave & confirm pack", "type": "sync", "evidence": { "origin": "observed", "sources": [14] } },
+          { "from": "wms-service", "to": "parcel-events", "message": "Emit packed parcel", "code": "parcel.packed", "type": "async", "evidence": { "origin": "observed", "sources": [14] } },
+          { "from": "parcel-events", "to": "shipping-service", "message": "Trigger carrier booking", "code": "parcel.packed", "type": "async", "evidence": { "origin": "observed", "sources": [15] } },
+          { "from": "shipping-service", "to": "carrier-gw", "message": "Request pickup & PDF label", "code": "POST /shipments", "type": "sync", "evidence": { "origin": "observed", "sources": [15] } },
+          { "from": "carrier-gw", "to": "shipping-service", "message": "Tracking number + label", "code": "200 OK", "type": "return", "evidence": { "origin": "observed", "sources": [15] } },
+          { "from": "shipping-service", "to": "parcel-events", "message": "Publish dispatch event", "code": "parcel.dispatched", "type": "async", "evidence": { "origin": "observed", "sources": [15] } },
+          { "note": "Downstream customer email notification listener is not present in this repository set.", "role": "no-listener", "over": ["parcel-events"] }
+        ],
+        "evidence": { "origin": "observed", "sources": [14, 15] }
+      }
+    ],
+
+    "decisions": [
+      {
+        "id": "ADR-014",
+        "title": "Use Transactional Outbox for Order Domain Events",
+        "status": "accepted",
+        "date": "2026-09-10",
+        "affects": ["order-service", "orders-db", "order-events"],
+        "context": "Writing to PostgreSQL and publishing to Kafka in two separate calls caused sporadic phantom paid orders missing from Fulfilment whenever broker failovers occurred.",
+        "decision": "Persist domain events into an `outbox_events` table in the same PostgreSQL transaction as the order row, and relay them asynchronously via `OutboxPublisher`.",
+        "consequences": {
+          "positive": [
+            "Eliminates dual-write data loss between Orders DB and Kafka.",
+            "Allows safe replay of failed downstream deliveries."
+          ],
+          "negative": [
+            "Downstream consumers (`wms-service`, `billing-worker`) must be idempotent for at-least-once delivery.",
+            "Adds ~150 ms median handoff latency."
+          ]
+        },
+        "evidence": { "origin": "observed", "sources": [6, 7] }
+      },
+      {
+        "id": "ADR-011",
+        "title": "Validate End-User JWTs at API Gateway Only; Use mTLS Internally",
+        "status": "accepted",
+        "date": "2026-05-02",
+        "affects": ["api-gateway", "auth0", "atlas-auth-sdk"],
+        "context": "Every runnable previously called Auth0 JWKS independently, amplifying latency and rate-limit risk during traffic spikes.",
+        "decision": "Terminate OIDC validation at `api-gateway` and propagate signed internal claims over Istio mTLS parsed by `atlas-auth-sdk`.",
+        "consequences": {
+          "positive": ["Single Auth0 integration point; sub-millisecond internal auth checks."],
+          "negative": ["Requires strict Istio mTLS enforcement so internal services cannot be bypassed directly."]
+        },
+        "evidence": { "origin": "observed", "sources": [1, 16] }
+      },
+      {
+        "id": "ADR-008",
+        "title": "Separate Search Read Model from Authoritative Catalog DB",
+        "status": "accepted",
+        "date": "2026-02-18",
+        "affects": ["catalog-api", "search-api", "search-index", "catalog-events"],
+        "context": "Faceted search queries were saturating PostgreSQL read replicas during promotional spikes.",
+        "decision": "Maintain an independent OpenSearch read model updated via `catalog.updated` Kafka events.",
+        "consequences": {
+          "positive": ["Full re-index possible anytime without touching Catalog DB."],
+          "negative": ["Product price updates are eventually consistent (~2–5s lag)."]
+        },
+        "evidence": { "origin": "observed", "sources": [12, 13] }
+      }
+    ],
+
+    "findings": [
+      {
+        "id": "find-shared-orders-db",
+        "kind": "risk",
+        "title": "Billing Worker writes directly to Orders DB",
+        "severity": "high",
+        "category": "data-ownership",
+        "summary": "Both `order-service` and `billing-worker` hold write access to `orders-db`, coupling schema migrations across teams.",
+        "impact": "Schema changes in `order-service` can break invoice generation silently at runtime; lock contention during batch runs.",
+        "recommendation": "Expose an internal status update endpoint or consume a `billing.invoiced` event in `order-service` instead of direct JDBC writes.",
+        "affects": ["billing-worker", "orders-db", "order-service"],
+        "evidence": { "origin": "observed", "sources": [6, 11] }
+      },
+      {
+        "id": "find-unauth-webhook",
+        "kind": "risk",
+        "title": "Unauthenticated legacy webhook endpoint on Order Service",
+        "severity": "critical",
+        "category": "security",
+        "summary": "`POST /legacy/status-hook` accepts external requests without JWT or HMAC signature verification.",
+        "impact": "An external caller could forge order status transitions if exposed past the ingress filter.",
+        "recommendation": "Verify whether any active partner still invokes this route; add HMAC validation or remove the endpoint.",
+        "affects": ["order-service", "webhook-caller", "ord-rest-api"],
+        "evidence": { "origin": "observed", "sources": [2] }
+      },
+      {
+        "id": "find-legacy-spring",
+        "kind": "debt",
+        "title": "Billing Worker still on EOL Spring Boot 2.7 / Java 17",
+        "severity": "medium",
+        "category": "lifecycle",
+        "summary": "`billing-worker` is the only runnable in `CHECKOUT` not yet upgraded to Spring Boot 3.4 / Java 21.",
+        "impact": "No upstream security patches and incompatible with `atlas-auth-sdk` 2.4+.",
+        "recommendation": "Upgrade alongside the shared-DB decoupling work.",
+        "affects": ["billing-worker"],
+        "evidence": { "origin": "observed", "sources": [11] }
+      },
+      {
+        "id": "find-lib-skew",
+        "kind": "smell",
+        "title": "Version skew on shared libraries across Bitbucket projects",
+        "severity": "low",
+        "category": "coupling",
+        "summary": "`catalog-api` pins `atlas-auth-sdk:2.3.0` while Checkout services use `2.4.1`; `shipping-service` lags on `atlas-events-proto:3.0.2`.",
+        "impact": "Risk of subtle Protobuf field mismatches or missing auth bug fixes.",
+        "recommendation": "Align shared library versions via Renovate / platform BOM.",
+        "affects": ["atlas-auth-sdk", "atlas-events-proto", "catalog-api", "shipping-service"],
+        "evidence": { "origin": "observed", "sources": [16, 18, 19] }
+      },
+      {
+        "id": "find-unknown-notifier",
+        "kind": "unknown",
+        "title": "Customer email consumer for parcel.dispatched not in analyzed repos",
+        "severity": "info",
+        "category": "coverage-gap",
+        "summary": "`parcel.dispatched` is published by `shipping-service`, and `order-service` consumes it, but customer delivery email handling was not found in the 10 analyzed repositories.",
+        "recommendation": "Include the `ENGAGEMENT` Bitbucket project in the next pipeline run.",
+        "affects": ["parcel-events", "shipping-service"],
+        "evidence": { "origin": "inferred", "sources": [15] }
+      }
+    ],
+
+    "drivers": {
+      "qualityAttributes": [
+        { "id": "qa-avail", "category": "Availability", "target": "99.95% monthly checkout SLO", "notes": "Multi-AZ EKS + RDS; async Fulfilment handoff isolates checkout from warehouse downtime.", "affects": ["api-gateway", "order-service", "payment-service"] },
+        { "id": "qa-latency", "category": "Latency", "target": "p95 < 300 ms on storefront & search APIs", "notes": "OpenSearch read model decouples faceted search from transactional PostgreSQL.", "affects": ["search-api", "catalog-api"] },
+        { "id": "qa-pci", "category": "Compliance", "target": "PCI DSS SAQ-A boundary", "notes": "Raw PANs never enter Atlas; Stripe tokens only touch `payment-service` on isolated node pools.", "affects": ["payment-service", "stripe"] }
+      ],
+      "crossCutting": [
+        { "id": "cc-auth", "topic": "Authentication & mTLS", "pattern": "Auth0 OIDC at Gateway + Istio mTLS + atlas-auth-sdk", "summary": "All edge calls verify OIDC JWTs at `api-gateway`; east-west calls authenticate via Istio mTLS identities.", "affects": ["api-gateway", "auth0", "atlas-auth-sdk"] },
+        { "id": "cc-events", "topic": "Event Contracts & Reliability", "pattern": "Transactional Outbox + Protobuf schemas", "summary": "Cross-domain events use versioned Protobuf definitions from `atlas-events-proto` with at-least-once delivery.", "affects": ["order-events", "parcel-events", "atlas-events-proto"] }
+      ]
+    },
+
+    "glossary": [
+      { "term": "Runnable", "definition": "A separately deployable production application, API, or background worker (C4 Container).", "aliases": ["Service", "Deployable"], "scope": "Atlas Platform" },
+      { "term": "Picking Wave", "definition": "A batch of paid orders grouped by warehouse zone and carrier cutoff time for operator picking.", "scope": "Fulfilment Domain" },
+      { "term": "Transactional Outbox", "definition": "Database table written in the same ACID transaction as domain state, polled asynchronously to guarantee Kafka publication.", "scope": "Commerce Domain" },
+      { "term": "Idempotency Key", "definition": "Deterministic key derived from `orderId` ensuring retried payment calls never double-charge a customer card.", "scope": "Checkout" }
+    ]
+  },
+
+  "views": {
+    "c4": [
+      {
+        "id": "view-landscape",
+        "level": "landscape",
+        "title": "Atlas Platform Landscape",
+        "summary": "High-level map of the two production domains, external SaaS providers, and user personas.",
+        "include": {
+          "elements": ["customer", "warehouse-op", "commerce-domain", "fulfilment-domain", "auth0", "stripe", "carrier-gw"],
+          "includeNeighbors": false
+        },
+        "relationships": { "mode": "auto", "aggregate": true }
+      },
+      {
+        "id": "view-commerce",
+        "level": "context",
+        "title": "Commerce Domain",
+        "parentView": "view-landscape",
+        "subject": "commerce-domain",
+        "focus": ["commerce-domain"],
+        "summary": "Commerce Domain in context with shoppers, identity, card payments, and asynchronous handoff to Fulfilment.",
+        "include": {
+          "elements": ["customer", "commerce-domain", "auth0", "stripe", "fulfilment-domain"],
+          "includeNeighbors": false
+        },
+        "relationships": { "mode": "auto", "aggregate": true }
+      },
+      {
+        "id": "view-checkout",
+        "level": "containers",
+        "title": "Checkout Project (CHECKOUT)",
+        "parentView": "view-commerce",
+        "boundary": "commerce-domain",
+        "boundaryContains": ["web-storefront", "api-gateway", "order-service", "payment-service", "billing-worker", "orders-db", "order-events"],
+        "summary": "Runnables, data store, and event stream owned by the `CHECKOUT` Bitbucket project plus immediate neighbors.",
+        "include": {
+          "project": "CHECKOUT",
+          "includeNeighbors": true
+        },
+        "exclude": ["search-api"],
+        "relationships": { "mode": "auto", "aggregate": false }
+      },
+      {
+        "id": "view-order-internals",
+        "level": "components",
+        "title": "Order Service — Inbound / Core / Outbound",
+        "parentView": "view-checkout",
+        "subject": "order-service",
+        "boundary": "order-service",
+        "summary": "Boundary-focused internal map of `order-service`: entry points on the left, checkout orchestration in the center, and downstream persistence/clients going out.",
+        "include": {
+          "childrenOf": ["order-service"],
+          "includeNeighbors": true
+        },
+        "relationships": { "mode": "auto", "aggregate": false }
+      },
+      {
+        "id": "view-payment-internals",
+        "level": "components",
+        "title": "Payment Service — Internals",
+        "parentView": "view-checkout",
+        "subject": "payment-service",
+        "boundary": "payment-service",
+        "summary": "Internal gRPC entry point, idempotent state machine, and Stripe anti-corruption adapter.",
+        "include": {
+          "childrenOf": ["payment-service"],
+          "includeNeighbors": true
+        },
+        "relationships": { "mode": "auto", "aggregate": false }
+      },
+      {
+        "id": "view-catalog",
+        "level": "containers",
+        "title": "Catalog & Search (CATALOG)",
+        "parentView": "view-commerce",
+        "boundary": "commerce-domain",
+        "boundaryContains": ["catalog-api", "search-api", "catalog-db", "search-index", "catalog-events"],
+        "summary": "Authoritative product catalog and its eventually consistent OpenSearch read model.",
+        "include": {
+          "project": "CATALOG",
+          "includeNeighbors": true
+        },
+        "relationships": { "mode": "auto", "aggregate": false }
+      },
+      {
+        "id": "view-fulfilment",
+        "level": "context",
+        "title": "Fulfilment Domain",
+        "parentView": "view-landscape",
+        "subject": "fulfilment-domain",
+        "focus": ["fulfilment-domain"],
+        "summary": "Fulfilment Domain receiving paid orders from Commerce and coordinating warehouse dispatch with external carriers.",
+        "include": {
+          "elements": ["warehouse-op", "fulfilment-domain", "commerce-domain", "carrier-gw"],
+          "includeNeighbors": false
+        },
+        "relationships": { "mode": "auto", "aggregate": true }
+      },
+      {
+        "id": "view-fulfil-runnables",
+        "level": "containers",
+        "title": "Fulfilment Project (FULFIL)",
+        "parentView": "view-fulfilment",
+        "boundary": "fulfilment-domain",
+        "boundaryContains": ["wms-service", "shipping-service", "wms-db", "parcel-events"],
+        "summary": "Warehouse and shipping runnables, database, and parcel event stream owned by the `FULFIL` Bitbucket project.",
+        "include": {
+          "project": "FULFIL",
+          "includeNeighbors": true
+        },
+        "relationships": { "mode": "auto", "aggregate": false }
+      }
+    ]
+  }
+}
